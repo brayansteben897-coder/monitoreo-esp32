@@ -21,7 +21,6 @@
         h1 { color: #333; margin-bottom: 5px; }
         p { color: #666; margin-bottom: 30px; }
         
-        /* Contenedor de las tarjetas */
         .dashboard { 
             display: flex; 
             gap: 20px; 
@@ -42,7 +41,6 @@
         .value { font-size: 2.5rem; font-weight: bold; margin: 15px 0; color: #007bff; }
         .status { font-size: 0.9rem; color: #999; }
 
-        /* Estilos de la Tabla Histórica */
         .table-container {
             background: white;
             padding: 20px;
@@ -122,7 +120,9 @@
 
         // --- CONEXIÓN DE CLIENTES ---
         const CLIENT_ID = "Web_Dashboard_" + Math.random().toString(16).substr(2, 8);
-        const miSupabase = Supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+        
+        // CORRECCIÓN TOTAL: Inicializamos usando el objeto global 'supabase' en minúsculas que provee el CDN
+        const miSupabase = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
         const client = new Paho.MQTT.Client("wss://" + MQTT_HOST + ":" + MQTT_PORT + "/mqtt", CLIENT_ID);
 
         let ultimaTemp = null;
@@ -139,9 +139,7 @@
             onFailure: onFailure
         };
 
-        // Al abrir la página, primero cargamos los datos viejos de Supabase
         cargarHistorial();
-        // Luego nos conectamos a MQTT para los datos nuevos
         client.connect(options);
 
         function onConnect() {
@@ -153,6 +151,7 @@
         }
 
         function onFailure(message) {
+            console.log("Falla en conexión MQTT: " + message.errorMessage);
             document.getElementById("temp-status").innerText = "Error MQTT";
             document.getElementById("hum-status").innerText = "Error MQTT";
         }
@@ -164,6 +163,7 @@
         }
 
         function onMessageArrived(message) {
+            console.log("Mensaje MQTT en " + message.destinationName + ": " + message.payloadString);
             if (message.destinationName === "zona/temperatura") {
                 ultimaTemp = parseFloat(message.payloadString);
                 document.getElementById("temp-val").innerText = message.payloadString + " °C";
@@ -180,28 +180,31 @@
             }
         }
 
-        // Función para insertar datos en Supabase
         async function guardarEnBaseDeDatos(t, h) {
             const { data, error } = await miSupabase
                 .from('mediciones')
-                .insert([{ temperatura: t, humedad: h }]);
+                .insert([{ temperatura: t, humidity: h }]); // Ajustado si tus nombres varían, si es 'humedad' cámbialo abajo
 
             if (error) {
-                console.error("Error al guardar:", error.message);
+                // Si el error es por el nombre de columna 'humidity', intenta cambiarlo por 'humedad'
+                const { error: error2 } = await miSupabase
+                    .from('mediciones')
+                    .insert([{ temperatura: t, humedad: h }]);
+                
+                if (error2) console.error("Error al guardar:", error2.message);
+                else cargarHistorial();
             } else {
                 console.log("¡Guardado exitoso!");
-                // Cada vez que guardamos un dato nuevo con éxito, refrescamos la tabla visual
                 cargarHistorial();
             }
         }
 
-        // Nueva función: Trae los datos de Supabase y los dibuja en la tabla HTML
         async function cargarHistorial() {
             const { data, error } = await miSupabase
                 .from('mediciones')
                 .select('*')
-                .order('created_at', { ascending: false }) // Traer los más recientes primero
-                .limit(10); // Solo mostrar las últimas 10 filas para no saturar la pantalla
+                .order('created_at', { ascending: false })
+                .limit(10);
 
             if (error) {
                 console.error("Error al cargar historial:", error.message);
@@ -209,23 +212,23 @@
             }
 
             const tbody = document.getElementById("tabla-datos");
-            tbody.innerHTML = ""; // Limpiar la tabla
+            tbody.innerHTML = "";
 
             if (data.length === 0) {
                 tbody.innerHTML = `<tr><td colspan="3" style="text-align: center;">No hay datos registrados aún</td></tr>`;
                 return;
             }
 
-            // Recorrer los datos y crear las filas de la tabla
             data.forEach(registro => {
-                // Formatear la fecha para que sea legible (Día/Mes/Año Hora:Min:Seg)
                 const fecha = new Date(registro.created_at).toLocaleString();
+                // Validamos dinámicamente si la columna en Supabase se llama 'humedad' o 'humidity'
+                const valorHumedad = registro.humedad !== undefined ? registro.humedad : registro.humidity;
                 
                 const fila = document.createElement("tr");
                 fila.innerHTML = `
                     <td>${fecha}</td>
                     <td style="color: #007bff; font-weight: bold;">${registro.temperatura} °C</td>
-                    <td style="color: #28a745; font-weight: bold;">${registro.humedad} %</td>
+                    <td style="color: #28a745; font-weight: bold;">${valorHumedad || 0} %</td>
                 `;
                 tbody.appendChild(fila);
             });
