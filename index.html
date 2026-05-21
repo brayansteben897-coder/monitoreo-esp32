@@ -3,9 +3,11 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Panel de Monitoreo - ESP32</title>
+    <title>Panel de Monitoreo - ESP32 y Base de Datos</title>
     
     <script src="https://cdnjs.cloudflare.com/ajax/libs/paho-mqtt/1.0.1/mqttws31.min.js" type="text/javascript"></script>
+
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 
     <style>
         body {
@@ -18,18 +20,16 @@
             height: 100vh;
             margin: 0;
         }
-        h1 { color: #333; }
-        .dashboard {
-            display: flex;
-            gap: 20px;
-        }
+        h1 { color: #333; margin-bottom: 5px; }
+        p { color: #666; margin-bottom: 30px; }
+        .dashboard { display: flex; gap: 20px; }
         .card {
             background: white;
             padding: 30px;
             border-radius: 15px;
             box-shadow: 0 4px 8px rgba(0,0,0,0.1);
             text-align: center;
-            min-width: 150px;
+            min-width: 160px;
         }
         .card h2 { margin: 0; color: #666; font-size: 1.1rem; }
         .value { font-size: 2.5rem; font-weight: bold; margin: 15px 0; color: #007bff; }
@@ -39,6 +39,7 @@
 <body>
 
     <h1>Panel de Control de Temperatura</h1>
+    <p>Conectado a MQTT con historial en Supabase</p>
     
     <div class="dashboard">
         <div class="card">
@@ -55,17 +56,31 @@
     </div>
 
     <script>
-        // --- CONFIGURACIÓN MQTT (DEBE SER IGUAL A LA DEL ESP32) ---
+        // ==========================================
+        // ⚠️ CONFIGURACIÓN CLAVE (RELLENA AQUÍ) ⚠️
+        // ==========================================
+        
+        // --- DATOS DE HIVEMQ ---
         const MQTT_HOST = "dbdacc39ef5141a0b15b76e0bacdd6b1.s1.eu.hivemq.cloud"; 
-        const MQTT_PORT = 8884; // NOTA: Para páginas web en HiveMQ se usa el puerto seguro 8884
+        const MQTT_PORT = 8884; 
         const MQTT_USER = "Stebrag";
         const MQTT_PASS = "teamo1234A";
-        const CLIENT_ID = "Web_Dashboard_" + Math.random().toString(16).substr(2, 8);
+        
+        // --- DATOS DE SUPABASE ---
+        const SUPABASE_URL = "https://mmjrqulrdhtigaedkeni.supabase.co/rest/v1/";
+        const SUPABASE_KEY = "sb_secret_V2Njt5T-tqFY9SZp58jkYw_KErdxUQS";
 
-        // Crear el cliente web MQTT
+        // ==========================================
+        // CÓDIGO DE CONEXIÓN Y LÓGICA
+        // ==========================================
+        const CLIENT_ID = "Web_Dashboard_" + Math.random().toString(16).substr(2, 8);
+        const supabase = Supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
         const client = new Paho.MQTT.Client("wss://" + MQTT_HOST + ":" + MQTT_PORT + "/mqtt", CLIENT_ID);
 
-        // Configurar qué pasa cuando se conecta o llega un mensaje
+        // Variables temporales para emparejar los datos
+        let ultimaTemp = null;
+        let ultimaHum = null;
+
         client.onConnectionLost = onConnectionLost;
         client.onMessageArrived = onMessageArrived;
 
@@ -77,12 +92,10 @@
             onFailure: onFailure
         };
 
-        // Conectar al Broker
         client.connect(options);
 
         function onConnect() {
             console.log("¡Web conectada con éxito a HiveMQ!");
-            // Nos suscribimos a los dos canales que transmite el ESP32
             client.subscribe("zona/temperatura");
             client.subscribe("zona/humedad");
             document.getElementById("temp-status").innerText = "Actualizado en vivo";
@@ -90,28 +103,53 @@
         }
 
         function onFailure(message) {
-            console.log("Error de conexión: " + message.errorMessage);
+            console.log("Error de conexión MQTT: " + message.errorMessage);
             document.getElementById("temp-status").innerText = "Error de conexión";
             document.getElementById("hum-status").innerText = "Error de conexión";
         }
 
         function onConnectionLost(responseObject) {
             if (responseObject.errorCode !== 0) {
-                console.log("Conexión perdida: " + responseObject.errorMessage);
+                console.log("Conexión MQTT perdida: " + responseObject.errorMessage);
             }
         }
 
-        // Esta función se ejecuta sola cada vez que el ESP32 manda un dato
+        // Esta función se ejecuta sola cada vez que el ESP32 publica un dato
         function onMessageArrived(message) {
-            console.log("Mensaje recibido en " + message.destinationName + ": " + message.payloadString);
+            console.log("Mensaje MQTT en " + message.destinationName + ": " + message.payloadString);
             
-            // Si el mensaje es de temperatura, actualiza la tarjeta correspondiente
+            // 1. Actualizar visualmente la pantalla
             if (message.destinationName === "zona/temperatura") {
+                ultimaTemp = parseFloat(message.payloadString);
                 document.getElementById("temp-val").innerText = message.payloadString + " °C";
             }
-            // Si el mensaje es de humedad, actualiza la otra tarjeta
             if (message.destinationName === "zona/humedad") {
+                ultimaHum = parseFloat(message.payloadString);
                 document.getElementById("hum-val").innerText = message.payloadString + " %";
+            }
+
+            // 2. Cuando la página recibe AMBOS datos frescos, los envía juntos a Supabase
+            if (ultimaTemp !== null && ultimaHum !== null) {
+                guardarEnBaseDeDatos(ultimaTemp, ultimaHum);
+                
+                // Reseteamos las variables para esperar el siguiente par
+                ultimaTemp = null;
+                ultimaHum = null;
+            }
+        }
+
+        // Función que realiza la inserción en tu tabla 'mediciones'
+        async function guardarEnBaseDeDatos(t, h) {
+            const { data, error } = await supabase
+                .from('mediciones')
+                .insert([
+                    { temperatura: t, humedad: h }
+                ]);
+
+            if (error) {
+                console.error("Error al guardar en Supabase:", error.message);
+            } else {
+                console.log("¡Historial guardado en Supabase (" + t + "°C, " + h + "%)!");
             }
         }
     </script>
